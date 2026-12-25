@@ -2,12 +2,13 @@ package org.vpet.mobile
 
 import android.content.Context
 import java.io.File
-import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-/** Unpacks the bundled `0000_core.zip`. Blocking: call [install] from a background thread. */
+/** Unpacks a `0000_core.zip` (downloaded or picked by the user). Blocking. */
 object AssetInstaller {
-    private const val CURRENT_VERSION = 15
     private const val PREF_VERSION = "assets_version"
 
     private val requiredFiles = listOf(
@@ -17,47 +18,65 @@ object AssetInstaller {
         "image/food/三明治.png"
     )
 
-    @Volatile
-    private var installing = false
-
     fun coreDir(context: Context) = File(context.filesDir, "content/0000_core")
 
-    fun isReady(context: Context): Boolean {
-        val dir = coreDir(context)
-        return !installing &&
-            prefs(context).getInt(PREF_VERSION, 0) >= CURRENT_VERSION &&
-            requiredFiles.all { File(dir, it).exists() }
-    }
+    fun isReady(context: Context) =
+        prefs(context).getInt(PREF_VERSION, 0) >= BuildConfig.ASSETS_VERSION &&
+            isComplete(coreDir(context))
 
-    /** Waits for an installation already in progress instead of extracting twice. */
+    private fun isComplete(dir: File) = requiredFiles.all { File(dir, it).exists() }
+
+    /**
+     * Unpacks into a staging folder and swaps it in only when complete, so a stopped or broken
+     * install never damages the files in use. Returns false when [stopped] ended it.
+     * [progress] gets the number of zip bytes read so far.
+     */
     @Synchronized
-    fun install(context: Context, force: Boolean = false) {
-        if (!force && isReady(context)) return
-        installing = true
+    fun install(context: Context, zip: InputStream, stopped: () -> Boolean, progress: (Long) -> Unit): Boolean {
+        val target = coreDir(context)
+        val staging = File(target.path + ".new")
+        staging.deleteRecursively()
         try {
-            // Forget the old version first, so an interrupted extraction never counts as ready.
+            if (!extract(zip, staging, stopped, progress)) return false
+            if (!isComplete(staging)) throw IOException("This is not a complete VPet 0000_core zip")
+            // Forget the old version first, so a half finished swap never counts as ready.
             prefs(context).edit().remove(PREF_VERSION).commit()
-            extract(context, coreDir(context))
-            prefs(context).edit().putInt(PREF_VERSION, CURRENT_VERSION).commit()
+            target.deleteRecursively()
+            if (!staging.renameTo(target)) throw IOException("Cannot move the animations into place")
+            prefs(context).edit().putInt(PREF_VERSION, BuildConfig.ASSETS_VERSION).commit()
+            return true
         } finally {
-            installing = false
+            staging.deleteRecursively()
         }
     }
 
-    private fun extract(context: Context, coreDir: File) {
-        coreDir.mkdirs()
-        ZipInputStream(context.assets.open("0000_core.zip").buffered()).use { zip ->
+    private fun extract(source: InputStream, dir: File, stopped: () -> Boolean, progress: (Long) -> Unit): Boolean {
+        var read = 0L
+        var reported = 0L
+        val counted = object : FilterInputStream(source) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+                super.read(b, off, len).also { if (it > 0) read += it }
+        }
+        dir.mkdirs()
+        val root = dir.canonicalPath + File.separator
+        ZipInputStream(counted.buffered(64 * 1024)).use { zip ->
             while (true) {
+                if (stopped()) return false
                 val entry = zip.nextEntry ?: break
-                val outFile = File(coreDir, entry.name)
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { zip.copyTo(it) }
+                // A picked zip may wrap everything in a 0000_core folder.
+                val name = entry.name.removePrefix("0000_core/")
+                if (name.isEmpty() || entry.isDirectory) continue
+                val out = File(dir, name)
+                if (!out.canonicalPath.startsWith(root)) throw IOException("Unsafe path in zip: ${entry.name}")
+                out.parentFile?.mkdirs()
+                out.outputStream().use { zip.copyTo(it) }
+                if (read - reported > 1_000_000) {
+                    reported = read
+                    progress(read)
                 }
             }
         }
+        return true
     }
 
     private fun prefs(context: Context) =

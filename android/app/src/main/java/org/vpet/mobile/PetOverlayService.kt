@@ -22,7 +22,6 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import java.io.File
-import kotlin.concurrent.thread
 
 class PetOverlayService : Service() {
 
@@ -143,23 +142,8 @@ class PetOverlayService : Service() {
         } else if (AssetInstaller.isReady(this)) {
             setupFloatingPet()
         } else {
-            installAssetsThenSetup()
-        }
-    }
-
-    private fun installAssetsThenSetup() {
-        thread(name = "vpet-assets") {
-            val error = runCatching { AssetInstaller.install(applicationContext) }.exceptionOrNull()
-            handler.post {
-                if (!isActive) return@post
-                if (error == null) {
-                    setupFloatingPet()
-                } else {
-                    android.util.Log.e("VPetMobile", "Failed to extract assets", error)
-                    Toast.makeText(this, "Asset setup failed: ${error.message}", Toast.LENGTH_LONG).show()
-                    stopSelf()
-                }
-            }
+            Toast.makeText(this, R.string.assets_needed, Toast.LENGTH_LONG).show()
+            stopSelf()
         }
     }
 

@@ -1,0 +1,16 @@
+VPet animation and artwork files
+
+The animation files and built-in images in this package belong to the VUP-Simulator team
+(https://www.exlb.net/VUP-Simulator) and come from VPet: https://github.com/LorisYounger/VPet
+This package is made by an unofficial community project that is not affiliated with them.
+
+Licence, translated from the VPet README (the Chinese original there is authoritative):
+
+Non-commercial use: tell users where the animation files come from and give them a link to
+https://github.com/LorisYounger/VPet. Then the files may be used for free.
+
+Commercial use: on first use show a clear popup with the source and that link; show both on an
+easy to reach page; do not profit from selling the animation files; email zoujin.dev@exlb.org.
+
+Distributing the animation files: pass on all of this information, give the link, and do not
+charge any money when distributing them.

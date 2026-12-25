@@ -18,6 +18,12 @@ val releaseKey = Properties().apply {
         ?.inputStream()?.use { load(it) }
 }
 
+// Shared with scripts/ and the release workflow.
+val assets = Properties().apply { rootProject.file("../scripts/assets.env").inputStream().use { load(it) } }
+val assetsVersion: String = assets.getProperty("ASSETS_VERSION")
+val assetManifestUrl: String = (findProperty("assetManifestUrl") as String?)
+    ?: "https://github.com/kouzen-neo/vpetrs-mobile/releases/download/assets-v$assetsVersion/manifest.json"
+
 android {
     namespace = "org.vpet.mobile"
     compileSdk = 35
@@ -47,6 +53,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersion
 
+        buildConfigField("int", "ASSETS_VERSION", assetsVersion)
+        buildConfigField("String", "ASSET_MANIFEST_URL", "\"$assetManifestUrl\"")
+
         ndk {
             abiFilters.add("arm64-v8a")
         }
@@ -62,6 +71,10 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -69,6 +82,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

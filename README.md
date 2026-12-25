@@ -65,58 +65,53 @@ VPetRSmobile solves this by decoupling the native Rust engine from the UI, rende
 - Architecture: `arm64-v8a` (64-bit ARM)
 - Rust 1.89+ (stable) and `cargo-ndk`
 - Android NDK r26b+ (auto-detected via `$ANDROID_NDK_HOME`, `$ANDROID_SDK_ROOT`, or `~/Android/Sdk`)
-- The VPet `0000_core` content directory (provided by you or downloaded via helper script)
+- About 2 GB of free space on the phone for the animations
 
 ---
 
 ## Getting Started
 
-### 1. Fetch VPet Core Assets
+### 1. Build the APK
 
-The `0000_core` content pack contains the animations, artwork, and localized texts. It is kept outside the git tree. Choose any of the following:
-
-**Reusing an existing local clone or Steam install (instant, no download):**
-```bash
-./scripts/fetch-assets.sh --from /path/to/VPet/VPet-Simulator.Windows/mod/0000_core
-```
-
-**Downloading directly from upstream (sparse git checkout, ~1.1 GB):**
-```bash
-./scripts/fetch-assets.sh
-```
-
-Assets are placed at `~/.local/share/vpet-rs/content/0000_core` (shared with desktop VPetRS). Override with `VPET_CORE_DIR` or `--dest`.
-
-### 2. Build the APK
-
-The build script automatically detects your Android NDK, verifies assets, compiles the Rust crate for `aarch64-linux-android`, bundles `0000_core.zip`, and produces a release APK:
+The APK holds no artwork, so building it needs no assets:
 
 ```bash
 ./scripts/build-apk.sh
-# Output: vpet-mobile.apk (and android/app/build/outputs/apk/release/app-release.apk)
+# Output: vpet-mobile.apk
 ```
 
-To sign releases with your own key, create `android/release-key.properties` (ignored by git). Without it the debug key is used:
+### 2. Animations on the phone
 
-```properties
-# storeFile is relative to android/
-storeFile=release.jks
-storePassword=...
-keyAlias=...
-keyPassword=...
-```
+On first start, tap **Download animations**. The app fetches the animation pack (about 1 GB) from this repository's `assets-v15` release:
 
-> Android only installs an update signed with the same key as the installed app. Switching from the debug key to your own means uninstalling the old version once, which deletes its save.
+- runs in the background with a notification, over four connections;
+- can be paused, resumed or cancelled, and continues after a lost connection or a restart;
+- asks before using a metered connection, and checks the free space (about 2 GB) first;
+- verifies the SHA-256 before installing.
 
-Run the quality gate locally:
+**Use a zip file I already have** installs a `0000_core.zip` from the phone instead. Make one with:
+
 ```bash
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-./scripts/check-no-dotnet.sh
+./scripts/fetch-assets.sh          # or --from /path/to/VPet/.../mod/0000_core
+./scripts/pack-assets.sh           # writes dist/0000_core.zip and dist/manifest.json
 ```
 
----
+To test the download against your own server, build with `./gradlew assembleDebug -PassetManifestUrl=http://host:port/manifest.json`.
+
+### 3. Publishing a release
+
+Add these repository secrets once (Settings > Secrets and variables > Actions):
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore password |
+| `ANDROID_KEY_ALIAS` | key alias |
+| `ANDROID_KEY_PASSWORD` | key password |
+
+Create the key with `keytool -genkeypair -keystore release.jks -alias vpet -keyalg RSA -keysize 4096 -validity 10000` and keep a backup: without it, installed apps cannot be updated.
+
+Then set `version` in `Cargo.toml` and push a matching tag (`v1.6.0`). The Release workflow publishes the animation pack if it is missing (from the VPet commit pinned in `scripts/assets.env`) and a signed APK as a pre-release.
 
 ## Touch Gestures & Controls
 
@@ -145,7 +140,7 @@ cargo test --workspace
 | `crates/render` | `tiny-skia` CPU compositing, frame decoders, LRU cache, `cosmic-text` chat bubble rasterizer |
 | `crates/android` | JNI bridge (`libvpet_mobile.so`), `MobileEngine`, state machine, touch gesture classifier |
 | `android/` | Minimal Kotlin shell: `PetOverlayService`, `PetView` overlay window, `MainActivity` settings |
-| `scripts/` | `build-apk.sh`, `fetch-assets.sh`, and `check-no-dotnet.sh` verification gate |
+| `scripts/` | `build-apk.sh`, `fetch-assets.sh`, `pack-assets.sh`, and `check-no-dotnet.sh` verification gate |
 
 ---
 
