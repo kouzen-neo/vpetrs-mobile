@@ -35,9 +35,9 @@ VPetRSmobile solves this by decoupling the native Rust engine from the UI, rende
 - **Native Floating Overlay:** Runs via `WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY` and a sticky `ForegroundService`. Persists when the settings app is cleared from recents.
 - **100% Pure Rust Core:** Simulation, digestion, stat degradation, leveling, LPS parsing, animation caching, and LLM chat workers are powered by modular Rust crates (`vpet-core`, `vpet-content`, `vpet-render`, `vpet-android`).
 - **Full VPet Content Compatibility:**
-  - Localized catalog of all **151 foods, drinks, snacks, medicines, and gifts** with English titles and original item artwork.
+  - Localized catalog of the **151 foods, drinks, snacks, medicines, and gifts** (holiday items are sold in season) with English titles and original item artwork.
   - All **13 work, study, and play activities** exposed dynamically with live countdown badges and reward payouts.
-  - Complete support for all **25 animation categories**: `Default`, `Move`, `Idel`, `TouchHead`, `TouchBody`, `Sleep`, `Say`, `StateOne`, `StateTwo`, `StartUP`, `Shutdown`, `Work`, `SwitchUp`, `SwitchDown`, `SwitchHunger`, `SwitchThirsty`, `SideHide_Left_Main/Rise`, `SideHide_Right_Main/Rise`, `Pinch`, `Raise`, `Drink`, `Eat`, `Gift`, `Music`, `BDay`.
+  - The animations of the original pet: `Default`, `Move`, `Idel`, `TouchHead`, `TouchBody`, `Sleep`, `Say`, `StateOne`, `StateTwo`, `StartUP`, `Shutdown`, `Work`, `SwitchUp`, `SwitchDown`, `SwitchHunger`, `SwitchThirsty`, `SideHide_Left_Main/Rise`, `SideHide_Right_Main/Rise`, `Pinch`, `Raise`, `Drink`, `Eat`, `Gift`, `Music`.
 - **Natural Touch Gestures & Hit Zones:**
   - Head petting (`HitZone::Head`) and body rubbing (`HitZone::Body`) classified against upstream `vup.lps` hitboxes with localized speech bubble lines.
   - Cheek pinch gesture (`HitZone::Pinch`): pinching the pet's cheek triggers the animated cheek-pull reaction.
@@ -45,11 +45,11 @@ VPetRSmobile solves this by decoupling the native Rust engine from the UI, rende
   - Ceiling climbing & falling: dropping the pet near the top of the screen triggers ceiling crawling (`climb.top.left` / `climb.top.right`); letting go drops the pet with gravity until landing on the floor.
   - Wall climbing & SideHide: auto-walking to the screen edges triggers wall climbing (`climb.left` / `climb.right`) or turns around; dragging and dropping the pet against the left or right bezel snaps into `SideHide` peek-a-boo mode. Tap to emerge.
 - **In-Overlay Floating Menu:**
-  - Long-press the pet to summon a tabbed overlay card right on screen:
+  - Long-press the pet to open an overlay card with stat bars, buffs, and job progress, in light or dark mode:
     - **Chat:** Talk with the pet via AI, read speech bubble answers, or run dev cheats (`unlockall`).
-    - **Food:** Browse and purchase from the complete 151-item food store, categorized with icons and stat tooltips.
-    - **Work:** Start any of the 13 work, study, or play tasks with real-time countdown badges.
-    - **Sleep:** Put the pet to bed to restore stamina or wake her up.
+    - **Feed:** Quick snacks, or the full store with search, categories, pictures, and effects.
+    - **Work:** Start any of the 13 work, study, or play tasks with their duration and best reward.
+    - **Sleep**, **Dance**, **App settings**, and **Close pet**.
 - **Live Scale Slider:** Resize the pet dynamically from 160 px to 500 px with instantaneous overlay layout adjustment and font scaling.
 - **AI Chat (LLM):** Background non-blocking worker thread compatible with OpenAI, Ollama, DeepSeek, vLLM, and LM Studio endpoints (defaults to `http://localhost:20128/v1` or `http://10.0.2.2:20128/v1`). Supports standard JSON and streaming SSE chunks with speech bubble responses.
 - **Crash-Safe Saves & Screen-Off Efficiency:**
@@ -96,6 +96,18 @@ The build script automatically detects your Android NDK, verifies assets, compil
 # Output: vpet-mobile.apk (and android/app/build/outputs/apk/release/app-release.apk)
 ```
 
+To sign releases with your own key, create `android/release-key.properties` (ignored by git). Without it the debug key is used:
+
+```properties
+# storeFile is relative to android/
+storeFile=release.jks
+storePassword=...
+keyAlias=...
+keyPassword=...
+```
+
+> Android only installs an update signed with the same key as the installed app. Switching from the debug key to your own means uninstalling the old version once, which deletes its save.
+
 Run the quality gate locally:
 ```bash
 cargo fmt --check
@@ -119,7 +131,7 @@ cargo test --workspace
 | **Drop & Land** | Release anywhere in the air | Falls under gravity and lands on the floor (`fall.*` -> `Idle`) |
 | **Wall Climb** | Auto-walk reaches bezel | Climbs up the side screen border (`climb.left/right`) |
 | **SideHide** | Drag and drop against left/right bezel | Hides behind screen bezel with only eyes/ears visible. Tap to peek out |
-| **Open Menu** | Long press on the pet | Opens floating popup card (Chat, Food, Work, Sleep) |
+| **Open Menu** | Long press on the pet | Opens the floating menu |
 | **Dev Cheat** | Send `unlockall` in chat tab | Maxes level, money, and stats for debugging |
 
 ---

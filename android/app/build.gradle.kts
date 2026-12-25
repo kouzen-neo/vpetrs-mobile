@@ -1,7 +1,21 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
+}
+
+// Single source of truth: `version` in the workspace Cargo.toml.
+val appVersion: String = rootProject.file("../Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }
+    .substringAfter('"').substringBefore('"')
+val appVersionCode: Int = appVersion.split(".").map { it.toInt() }
+    .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
+
+// Optional android/release-key.properties: storeFile, storePassword, keyAlias, keyPassword.
+val releaseKey = Properties().apply {
+    rootProject.file("release-key.properties").takeIf { it.exists() }
+        ?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -11,7 +25,13 @@ android {
     signingConfigs {
         create("release") {
             val debugKeystore = File(System.getProperty("user.home"), ".android/debug.keystore")
-            if (debugKeystore.exists()) {
+            if (!releaseKey.isEmpty) {
+                storeFile = rootProject.file(releaseKey.getProperty("storeFile"))
+                storePassword = releaseKey.getProperty("storePassword")
+                keyAlias = releaseKey.getProperty("keyAlias")
+                keyPassword = releaseKey.getProperty("keyPassword")
+            } else if (debugKeystore.exists()) {
+                logger.warn("release-key.properties not found: signing the release with the debug key")
                 storeFile = debugKeystore
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
@@ -24,8 +44,8 @@ android {
         applicationId = "org.vpet.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1000000
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         ndk {
             abiFilters.add("arm64-v8a")

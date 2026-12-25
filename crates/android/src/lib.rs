@@ -18,8 +18,8 @@ use jni::{
 use log::{error, info};
 use persistence::SaveStore;
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
-use vpet_content::{anim::AnimationIndex, anim::PetConfig, food::FoodItem, scan::ContentDatabase};
-use vpet_core::{ModeType, World, item::FoodEffect};
+use vpet_content::{Holiday, anim::AnimationIndex, anim::PetConfig, scan::ContentDatabase};
+use vpet_core::{ModeType, WorkSession, World, item::FoodEffect};
 use vpet_render::{
     cache::FrameCache, loader::AsyncClipLoader, text::BubbleRenderer, text::BubbleStyle,
 };
@@ -89,8 +89,7 @@ impl MobileEngine {
         ai_prompt: &str,
         ai_timeout: u64,
     ) -> Result<Self, String> {
-        let mut content = ContentDatabase::load_root(content_root);
-        content.localize("en");
+        let content = ContentDatabase::load_root(content_root, "en");
 
         let pet_cfg = content
             .pets
@@ -99,11 +98,17 @@ impl MobileEngine {
             .or_else(|| content.pets.values().next().cloned())
             .unwrap_or_default();
 
-        let anim_index = content
+        let mut anim_index = content
             .animations
             .get(&pet_cfg.id)
             .cloned()
             .unwrap_or_default();
+        let is_new_year = [Holiday::NewYear, Holiday::SpringFestival]
+            .iter()
+            .any(|h| h.in_season(unix_now()));
+        if !is_new_year {
+            anim_index.remove_new_year_startup();
+        }
 
         let save_store = SaveStore::new(save_dir);
         let mut world = save_store.load_or_recover("default").unwrap_or_else(|| {
@@ -115,6 +120,15 @@ impl MobileEngine {
         });
 
         let mut anim = InteractionController::new(target_px, true);
+        if let Some(work) = &world.active_work {
+            let graph = work.spec.graph.clone();
+            anim.request_state(
+                ActionState::Working { graph },
+                true,
+                &anim_index,
+                &mut world,
+            );
+        }
         anim.ensure_clip(&anim_index, &mut world);
 
         let cache = FrameCache::new(64 * 1024 * 1024);
@@ -204,26 +218,23 @@ impl MobileEngine {
     }
 
     pub fn tick(&mut self, dt_seconds: f32) -> bool {
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-
-        let had_work = self.world.active_work.is_some();
         let prev_level = self.world.pet.level;
-        self.world.tick(f64::from(dt_seconds), now_unix);
-
-        if had_work && self.world.active_work.is_none() {
+        if let Some(report) = self.world.tick(f64::from(dt_seconds), unix_now()) {
             self.anim
                 .request_state(ActionState::Idle, true, &self.anim_index, &mut self.world);
-            self.anim.show_bubble("Work completed! Great job!", 4_000);
+            self.anim.show_bubble(report.message(), 6_000);
         }
-
         if self.world.pet.level > prev_level {
-            self.anim
-                .show_bubble(format!("Level Up! Lv.{}!", self.world.pet.level), 5_000);
+            self.anim.on_level_up(&self.anim_index, &mut self.world);
         }
 
         let dt_ms = (dt_seconds * 1000.0).round() as u32;
+        self.anim.complain_if_needed(
+            dt_ms,
+            &self.content.texts,
+            &self.anim_index,
+            &mut self.world,
+        );
         let durs: Option<Vec<u32>> = self
             .anim
             .active_clip()
@@ -252,6 +263,7 @@ impl MobileEngine {
                     self.world.pet.add_likability(0.8);
                     self.world.pet.add_feeling(2.5);
                     self.world.pet.add_exp(2.0);
+                    self.world.note_interaction();
                     self.anim.request_state(
                         ActionState::Saying,
                         false,
@@ -416,10 +428,7 @@ impl MobileEngine {
     }
 
     pub fn feed(&mut self, food_name: &str) -> String {
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-
+        let now_unix = unix_now();
         let is_medicine = food_name.eq_ignore_ascii_case("medicine")
             || food_name.eq_ignore_ascii_case("pill")
             || food_name.eq_ignore_ascii_case("cure");
@@ -442,7 +451,7 @@ impl MobileEngine {
                     feeling: 20.0,
                     health: 50.0,
                     likability: 3.0,
-                    buff_id: None,
+                    buffs: Vec::new(),
                     buff_time_mins: 0,
                 },
                 med_icon,
@@ -463,7 +472,7 @@ impl MobileEngine {
                     .and_then(|f| f.image_path.clone())
             };
             (
-                food_item_to_effect(item),
+                item.to_effect(),
                 item.image_path.clone().or(fallback_icon),
                 item.graph.clone(),
             )
@@ -490,6 +499,16 @@ impl MobileEngine {
         };
 
         let label = eff.name.clone();
+        let in_season = self
+            .content
+            .foods
+            .get(&label)
+            .is_none_or(|f| f.is_sold(now_unix));
+        if !in_season {
+            let msg = format!("{label} is only sold around its holiday");
+            self.anim.show_bubble(&msg, 3_000);
+            return format!("feed_error: {msg}");
+        }
         match self.world.feed(&eff, now_unix) {
             Ok(gained_levels) => {
                 let msg = if graph == "drink" {
@@ -533,64 +552,43 @@ impl MobileEngine {
         let work = self.pet_cfg.works.iter().find(|w| {
             w.name.eq_ignore_ascii_case(work_name) || w.graph.eq_ignore_ascii_case(work_name)
         });
-        if let Some(w) = work {
-            if self.world.pet.level < w.level_limit {
-                let msg = format!("Locked! Requires Lv.{}", w.level_limit);
-                self.anim.show_bubble(&msg, 3_000);
-                return msg;
-            }
-            let (money_rate, exp_rate) = match w.kind {
-                vpet_content::anim::WorkKind::Work => (w.money_base, 2.0),
-                vpet_content::anim::WorkKind::Study => (-w.money_base, 10.0),
-                vpet_content::anim::WorkKind::Play => (-w.money_base, 4.0),
-            };
-            let session = vpet_core::work::WorkSession::new(
-                w.name.clone(),
-                w.graph.clone(),
-                w.time_mins,
-                money_rate,
-                exp_rate,
-                w.strength_food,
-                w.strength_drink,
-                w.feeling,
-                w.finish_bonus,
-            );
-            if let Err(e) = self.world.start_work(session, w.level_limit) {
-                let msg = format!("Cannot work: {e}");
-                self.anim.show_bubble(&msg, 3_000);
-                return msg;
-            }
-            let name = w.name.clone();
-            self.anim.request_state(
-                ActionState::Working {
-                    graph: w.graph.clone(),
-                },
-                true,
-                &self.anim_index,
-                &mut self.world,
-            );
-            self.anim.show_bubble(format!("Working: {name}!"), 4_000);
-            format!("started {name}")
-        } else {
-            self.anim.request_state(
-                ActionState::Working {
-                    graph: "work".to_owned(),
-                },
-                true,
-                &self.anim_index,
-                &mut self.world,
-            );
-            self.anim.show_bubble("Working hard!", 4_000);
-            "started work".to_owned()
+        let Some(work) = work else {
+            return format!("unknown work: {work_name}");
+        };
+        let session = WorkSession::new(work.spec.clone());
+        if let Err(e) = self.world.start_work(session, work.level_limit) {
+            let msg = format!("Cannot start {}: {e}", work.name);
+            self.anim.show_bubble(&msg, 3_000);
+            return msg;
         }
+        let name = work.name.clone();
+        let graph = work.graph.clone();
+        self.anim.request_state(
+            ActionState::Working { graph },
+            true,
+            &self.anim_index,
+            &mut self.world,
+        );
+        self.anim.show_bubble(format!("{name}, here I go!"), 4_000);
+        format!("started {name}")
     }
 
     pub fn cancel_work(&mut self) -> bool {
-        let _ = self.world.cancel_work();
+        let Some(report) = self.world.cancel_work() else {
+            return false;
+        };
         self.anim
             .request_state(ActionState::Idle, true, &self.anim_index, &mut self.world);
-        self.anim.show_bubble("Break time!", 3_000);
+        self.anim.show_bubble(report.message(), 4_000);
         true
+    }
+
+    pub fn dance(&mut self) {
+        if self.world.active_work.is_some() || self.world.pet.sleeping {
+            self.anim.show_bubble("Not right now...", 3_000);
+        } else {
+            self.anim.on_dance(6, &self.anim_index, &mut self.world);
+        }
     }
 
     pub fn set_pos(&mut self, x: i32, y: i32) {
@@ -619,7 +617,7 @@ impl MobileEngine {
         let foods: Vec<serde_json::Value> = self
             .content
             .foods
-            .all()
+            .on_sale(unix_now())
             .into_iter()
             .map(|f| {
                 serde_json::json!({
@@ -632,6 +630,8 @@ impl MobileEngine {
                     "feeling": f.feeling,
                     "health": f.health,
                     "likability": f.likability,
+                    "effects": f.effects_label(),
+                    "buffs": f.buffs_label(),
                     "desc": f.desc,
                     "image_path": f.image_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                 })
@@ -646,18 +646,13 @@ impl MobileEngine {
             .works
             .iter()
             .map(|w| {
-                let kind_str = match w.kind {
-                    vpet_content::anim::WorkKind::Work => "Work",
-                    vpet_content::anim::WorkKind::Study => "Study",
-                    vpet_content::anim::WorkKind::Play => "Play",
-                };
                 serde_json::json!({
                     "name": w.name,
                     "graph": w.graph,
-                    "kind": kind_str,
+                    "kind": w.kind.as_str(),
                     "level_limit": w.level_limit,
                     "time_mins": w.time_mins,
-                    "money_base": w.money_base,
+                    "best_reward": w.best_reward_label(),
                 })
             })
             .collect();
@@ -705,11 +700,28 @@ impl MobileEngine {
         };
         let active_work = self.world.active_work.as_ref().map(|w| {
             serde_json::json!({
-                "name": w.name,
+                "name": w.spec.name,
+                "kind": w.spec.kind.as_str(),
+                "earned": w.earned_label(),
+                "progress": w.progress_ratio(),
                 "remaining_secs": w.remaining_secs.round() as u64,
                 "total_secs": w.total_secs.round() as u64,
             })
         });
+        let now = unix_now();
+        let buffs: Vec<_> = self
+            .world
+            .buffs
+            .iter()
+            .filter(|b| !b.name.is_empty())
+            .map(|b| {
+                serde_json::json!({
+                    "name": b.name,
+                    "debuff": b.effect.debuff,
+                    "remaining_secs": (b.ends_at_unix - now).max(0),
+                })
+            })
+            .collect();
         serde_json::json!({
             "name": p.name,
             "level": p.level,
@@ -722,6 +734,9 @@ impl MobileEngine {
             "feeling": p.feeling,
             "likability": p.likability,
             "strength": p.strength,
+            "strength_max": p.strength_max(),
+            "feeling_max": p.feeling_max(),
+            "buffs": buffs,
             "mode": mode_str,
             "sleeping": p.sleeping,
             "active_work": active_work,
@@ -731,20 +746,10 @@ impl MobileEngine {
     }
 }
 
-fn food_item_to_effect(item: &FoodItem) -> FoodEffect {
-    FoodEffect {
-        name: item.name.clone(),
-        price: item.price,
-        exp: item.exp,
-        strength: item.strength,
-        strength_food: item.strength_food,
-        strength_drink: item.strength_drink,
-        feeling: item.feeling,
-        health: item.health,
-        likability: item.likability,
-        buff_id: item.buff.clone(),
-        buff_time_mins: item.buff_time_mins,
-    }
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn default_snack_effect() -> FoodEffect {
@@ -758,7 +763,7 @@ fn default_snack_effect() -> FoodEffect {
         feeling: 20.0,
         health: 20.0,
         likability: 1.0,
-        buff_id: None,
+        buffs: Vec::new(),
         buff_time_mins: 0,
     }
 }
@@ -782,7 +787,7 @@ pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeInit(
 ) -> jlong {
     #[cfg(target_os = "android")]
     {
-        let _ = android_logger::init_once(
+        android_logger::init_once(
             android_logger::Config::default()
                 .with_max_level(log::LevelFilter::Info)
                 .with_tag("VPetMobile"),
@@ -1000,6 +1005,18 @@ pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeStartWork(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeDance(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    if engine_ptr != 0 {
+        let engine = unsafe { &mut *(engine_ptr as *mut MobileEngine) };
+        engine.dance();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeCancelWork(
     _env: JNIEnv,
     _class: JClass,
@@ -1053,10 +1070,10 @@ pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeAskAi(
         engine.world.pet.level = 100;
         engine.world.pet.money += 100_000.0;
         engine.world.pet.health = 100.0;
-        engine.world.pet.strength = 100.0;
-        engine.world.pet.strength_food = 100.0;
-        engine.world.pet.strength_drink = 100.0;
-        engine.world.pet.feeling = 100.0;
+        engine.world.pet.strength = engine.world.pet.strength_max();
+        engine.world.pet.strength_food = engine.world.pet.strength_max();
+        engine.world.pet.strength_drink = engine.world.pet.strength_max();
+        engine.world.pet.feeling = engine.world.pet.feeling_max();
         engine.world.pet.likability = 100.0;
         let _ = engine.save_store.save_world(&engine.world);
         engine.anim.show_bubble(
