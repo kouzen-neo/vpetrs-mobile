@@ -1318,7 +1318,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpet-android"
-version = "1.5.8"
+version = "1.6.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-content"
-version = "1.5.8"
+version = "1.6.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-core"
-version = "1.5.8"
+version = "1.6.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-render"
-version = "1.5.8"
+version = "1.6.0"
 dependencies = [
  "cosmic-text",
  "image",

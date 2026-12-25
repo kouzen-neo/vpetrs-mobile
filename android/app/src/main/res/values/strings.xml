@@ -15,4 +15,7 @@
     <string name="level_and_money">Lv.%1$d  ·  %2$s</string>
     <string name="pixels">%1$d px</string>
     <string name="auto_walk">Walk around and play by itself</string>
+    <string name="assets_needed">Open VPet and download the animations first.</string>
+    <string name="asset_credit">Animations and artwork belong to the VUP-Simulator team and come from VPet by LorisYounger. This app is an unofficial, free port.</string>
+    <string name="asset_licence">The animation files belong to the VUP-Simulator team (https://www.exlb.net/VUP-Simulator).\n\nNon-commercial use: free, as long as users are told where the animations come from and get a link to https://github.com/LorisYounger/VPet.\n\nCommercial use: show that notice and link in a popup on first use and on an easy to reach page, do not profit from selling the animation files, and contact zoujin.dev@exlb.org.\n\nDistributing the animation files: pass on all of the above with the link, and never charge for them.</string>
 </resources>

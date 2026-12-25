@@ -6,11 +6,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.View
@@ -24,6 +23,8 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
@@ -31,7 +32,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
@@ -39,13 +39,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: SharedPreferences
 
     private lateinit var tvStatus: TextView
-    private lateinit var progressExtract: ProgressBar
-    private lateinit var btnReextract: Button
+    private lateinit var tvDetail: TextView
+    private lateinit var progressAssets: ProgressBar
+    private lateinit var btnAssets: Button
+    private lateinit var btnCancel: Button
+    private lateinit var btnImport: Button
     private lateinit var permissionCard: View
     private lateinit var btnToggle: Button
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var isExtracting = false
+    private val pickZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) AssetDownloadService.import(this, uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,12 +63,12 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = isAppearanceLightStatusBars
         }
         setContentView(createUi())
-        checkAndExtractAssets(force = false)
     }
 
     override fun onStart() {
         super.onStart()
         PetOverlayService.onActiveChanged = ::updateControls
+        AssetState.listener = ::updateControls
     }
 
     override fun onResume() {
@@ -74,6 +78,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         PetOverlayService.onActiveChanged = null
+        AssetState.listener = null
         super.onStop()
     }
 
@@ -82,37 +87,116 @@ class MainActivity : AppCompatActivity() {
         val active = PetOverlayService.isActive
         permissionCard.visibility = if (hasOverlay) View.GONE else View.VISIBLE
         btnToggle.text = getString(if (active) R.string.stop_pet else R.string.start_pet)
-        btnToggle.isEnabled = active || (hasOverlay && !isExtracting && AssetInstaller.isReady(this))
+        val assets = AssetState.of(this)
+        btnToggle.isEnabled = active || (hasOverlay && !assets.busy && AssetInstaller.isReady(this))
         ui.styleButton(btnToggle, filled = !active, color = if (active) ui.danger else ui.primary)
-        // Replacing the files under a running pet would break its animations.
-        btnReextract.isEnabled = !isExtracting && !active
+        showAssets(assets, active)
     }
 
-    private fun checkAndExtractAssets(force: Boolean) {
-        if (!force && AssetInstaller.isReady(this)) {
-            showAssetStatus("Loris is ready", ui.success)
-            return
+    private fun showAssets(assets: AssetState, petActive: Boolean) {
+        fun status(text: String, color: Int, detail: String? = null) {
+            tvStatus.text = text
+            tvStatus.setTextColor(color)
+            tvDetail.text = detail
+            tvDetail.visibility = if (detail == null) View.GONE else View.VISIBLE
         }
+        fun bar(done: Long, total: Long) {
+            progressAssets.visibility = View.VISIBLE
+            progressAssets.isIndeterminate = total <= 0
+            if (total > 0) progressAssets.progress = (done * 1000 / total).toInt()
+        }
+        fun amount(done: Long, total: Long) = "${formatBytes(done)} of ${formatBytes(total)}"
 
-        showAssetStatus("Preparing animations (only once)...", ui.primary, extracting = true)
-        thread(name = "vpet-assets") {
-            val error = runCatching { AssetInstaller.install(applicationContext, force) }.exceptionOrNull()
-            mainHandler.post {
-                if (error == null) {
-                    showAssetStatus("Loris is ready", ui.success)
+        progressAssets.visibility = View.GONE
+        var action = ""
+        var cancel = false
+        when (assets) {
+            AssetState.Missing -> {
+                status("Animations needed", ui.primary, "About 1 GB, only once. Keep 2 GB free.")
+                action = "Download animations"
+            }
+            AssetState.Connecting -> {
+                status("Connecting…", ui.primary)
+                bar(0, 0)
+                action = "Pause"
+                cancel = true
+            }
+            is AssetState.Downloading -> {
+                val speed = if (assets.speed > 0) {
+                    " · ${formatBytes(assets.speed)}/s · ${formatEta(assets.total - assets.done, assets.speed)}"
                 } else {
-                    showAssetStatus("Preparing failed: ${error.message}", ui.danger)
+                    ""
                 }
+                status("Downloading animations", ui.primary, amount(assets.done, assets.total) + speed)
+                bar(assets.done, assets.total)
+                action = "Pause"
+                cancel = true
+            }
+            is AssetState.Paused -> {
+                status("Download paused", ui.primary, assets.reason ?: amount(assets.done, assets.total))
+                bar(assets.done, assets.total)
+                action = "Resume"
+                cancel = true
+            }
+            AssetState.Verifying -> {
+                status("Checking the download…", ui.primary)
+                bar(0, 0)
+                cancel = true
+            }
+            is AssetState.Installing -> {
+                status("Unpacking animations…", ui.primary)
+                bar(assets.done, assets.total)
+                cancel = true
+            }
+            AssetState.Ready -> {
+                status("Loris is ready", ui.success)
+                action = "Download animations again"
+            }
+            is AssetState.Failed -> {
+                status("Animations not installed", ui.danger, assets.message)
+                action = "Try again"
+                cancel = SegmentedDownload.savedBytes(AssetState.zipFile(this)) != null
             }
         }
+        // Replacing the files under a running pet would break its animations.
+        btnAssets.text = action
+        btnAssets.visibility = if (action.isEmpty()) View.GONE else View.VISIBLE
+        btnAssets.isEnabled = !petActive
+        ui.styleButton(btnAssets, filled = assets != AssetState.Ready && !assets.busy, color = ui.primary)
+        btnCancel.visibility = if (cancel) View.VISIBLE else View.GONE
+        btnImport.visibility = if (assets.busy || assets is AssetState.Paused) View.GONE else View.VISIBLE
+        btnImport.isEnabled = !petActive
     }
 
-    private fun showAssetStatus(message: String, color: Int, extracting: Boolean = false) {
-        isExtracting = extracting
-        tvStatus.text = message
-        tvStatus.setTextColor(color)
-        progressExtract.visibility = if (extracting) View.VISIBLE else View.GONE
-        updateControls()
+    private fun onAssetsButton() {
+        if (AssetState.of(this).busy) {
+            AssetDownloadService.pause(this)
+            return
+        }
+        askNotifications()
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        if (!connectivity.isActiveNetworkMetered) {
+            AssetDownloadService.download(this, allowMetered = false)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Use mobile data?")
+            .setMessage("This connection is metered and the animations are about 1 GB.")
+            .setPositiveButton("Download anyway") { _, _ ->
+                AssetDownloadService.download(this, allowMetered = true)
+            }
+            .setNegativeButton("Wait for Wi-Fi", null)
+            .show()
+    }
+
+    private fun askNotifications() {
+        val notifications = Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, notifications) != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Both services also run without it, but then their notification controls are missing.
+            ActivityCompat.requestPermissions(this, arrayOf(notifications), 0)
+        }
     }
 
     /** Push a changed setting to the pet. When it is not running, it reads the settings on start. */
@@ -127,13 +211,7 @@ class MainActivity : AppCompatActivity() {
             stopService(intent)
             return
         }
-        val notifications = Manifest.permission.POST_NOTIFICATIONS
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, notifications) != PackageManager.PERMISSION_GRANTED
-        ) {
-            // The pet also runs without it, but then its notification controls are missing.
-            ActivityCompat.requestPermissions(this, arrayOf(notifications), 0)
-        }
+        askNotifications()
         ContextCompat.startForegroundService(this, intent)
     }
 
@@ -148,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         root.add(permissionCard, top = 12)
         root.add(displayCard(this), top = 12)
         root.add(chatCard(this), top = 12)
+        root.add(creditsCard(this), top = 12)
 
         ScrollView(this@MainActivity).apply {
             clipToPadding = false
@@ -168,10 +247,20 @@ class MainActivity : AppCompatActivity() {
         card().apply {
             tvStatus = text("Checking...", 15f, bold = true)
             add(tvStatus)
-            progressExtract = ProgressBar(
+            tvDetail = text("", 13f, textSub)
+            add(tvDetail, top = 2)
+            progressAssets = ProgressBar(
                 this@MainActivity, null, android.R.attr.progressBarStyleHorizontal
-            ).apply { isIndeterminate = true }
-            add(progressExtract, top = 6)
+            ).apply { max = 1000 }
+            add(progressAssets, top = 6)
+            btnAssets = button("Download animations", filled = true) { onAssetsButton() }
+            add(btnAssets, top = 10)
+            btnCancel = button("Cancel download") { AssetDownloadService.discard(this@MainActivity) }
+            add(btnCancel, top = 6)
+            btnImport = button("Use a zip file I already have") {
+                pickZip.launch(arrayOf("application/zip", "application/octet-stream"))
+            }
+            add(btnImport, top = 6)
             btnToggle = button(getString(R.string.start_pet), filled = true) { togglePet() }
             add(btnToggle, top = 12)
             add(text("Tap to pet, drag to carry, long-press for the menu.", 13f, textSub), top = 10)
@@ -226,8 +315,23 @@ class MainActivity : AppCompatActivity() {
                     notifyPetService(PetOverlayService.ACTION_SET_AUTO_WALK)
                 }
             }, top = 6)
-            btnReextract = button("Repair animations") { checkAndExtractAssets(force = true) }
-            add(btnReextract, top = 6)
+        }
+    }
+
+    private fun creditsCard(ui: Ui): View = with(ui) {
+        card().apply {
+            add(text("Credits", 16f, bold = true))
+            add(text(getString(R.string.asset_credit), 13f, textSub), top = 4)
+            add(button("Original VPet project") {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VPET_URL)))
+            }, top = 10)
+            add(button("Animation licence") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Animation licence")
+                    .setMessage(R.string.asset_licence)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }, top = 6)
         }
     }
 
@@ -289,6 +393,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val VPET_URL = "https://github.com/LorisYounger/VPet"
         const val MIN_SCALE = 160
         const val MAX_SCALE = 500
         const val DEFAULT_AI_BASE = "http://192.168.18.7:20128/v1"

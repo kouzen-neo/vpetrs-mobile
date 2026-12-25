@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Animations are downloaded on first start** instead of being bundled in the APK. The download runs in the background over several connections, can be paused, resumed or cancelled, survives lost connections and restarts, asks before using mobile data and is checked with SHA-256.
+
 ### Added
 
+- Import of a `0000_core.zip` already on the phone, a credits card with the animation licence, and a release workflow that publishes a signed APK when a tag is pushed.
 - **Dance** button in the floating menu, crawling while walking around, and a notification permission request on Android 13+, without which the notification controls are missing.
 
 ### Fixed

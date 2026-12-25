@@ -1,0 +1,84 @@
+name: Release
+
+# Push a tag such as v1.6.0 to build a signed APK and publish it.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency: release
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  assets:
+    name: Animation pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Published once per ASSETS_VERSION; later releases reuse it.
+      - name: Publish the pack if it is missing
+        run: |
+          source scripts/assets.env
+          tag="assets-v$ASSETS_VERSION"
+          if gh release view "$tag" --json assets -q '.assets[].name' | grep -qx manifest.json; then
+            echo "$tag already published"
+            exit 0
+          fi
+          git init -q "$RUNNER_TEMP/vpet"
+          cd "$RUNNER_TEMP/vpet"
+          git remote add origin https://github.com/LorisYounger/VPet.git
+          git sparse-checkout set VPet-Simulator.Windows/mod/0000_core
+          git fetch -q --depth 1 --filter=blob:none origin "$VPET_COMMIT"
+          git checkout -q FETCH_HEAD
+          cd "$GITHUB_WORKSPACE"
+          scripts/pack-assets.sh "$RUNNER_TEMP/vpet/VPet-Simulator.Windows/mod/0000_core" dist
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "Animation pack $ASSETS_VERSION" --notes-file scripts/ASSET-LICENCE.txt
+          # The manifest goes last: the app only sees a complete pack.
+          gh release upload "$tag" dist/0000_core.zip --clobber
+          gh release upload "$tag" dist/manifest.json --clobber
+
+  apk:
+    name: Signed APK
+    needs: assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Restore the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "Add the ANDROID_* signing secrets first (see README)"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > android/release.jks
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/release-key.properties
+      - name: Build
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ./scripts/build-apk.sh
+      - name: Publish
+        run: |
+          cp vpet-mobile.apk "vpet-mobile-$GITHUB_REF_NAME.apk"
+          { echo "Unofficial Android port of VPet. The app downloads about 1 GB of animations on first start."
+            echo; cat scripts/ASSET-LICENCE.txt; } > notes.txt
+          gh release create "$GITHUB_REF_NAME" "vpet-mobile-$GITHUB_REF_NAME.apk" \
+            --prerelease --title "VPet Mobile $GITHUB_REF_NAME" --notes-file notes.txt

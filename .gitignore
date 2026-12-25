@@ -31,6 +31,7 @@ vpet-mobile.apk
 android/app/src/main/jniLibs/
 
 # Bundled starter assets (created from upstream VPet content at build time)
+/dist/
 *.zip
 android/app/src/main/assets/0000_core/
 
