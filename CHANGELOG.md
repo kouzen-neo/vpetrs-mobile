@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Dance** button in the floating menu, crawling while walking around, and a notification permission request on Android 13+, without which the notification controls are missing.
+
+### Fixed
+
+- **Food Store**: negative effects are no longer shown as `+-5`, all items are listed instead of the first 40, and pictures are loaded in the background.
+- **Android 15**: the settings screen no longer draws below the status bar.
+- **Level Up**: leveling up plays its animation, after the meal when the pet is eating.
+
+- **Android 15 (`PetOverlayService`)**: the overlay runs as a `specialUse` foreground service, so Android no longer stops it after 6 hours a day.
+- **Work Sessions**: the work, study, or play session in progress is saved and resumed after a restart. Running out of money no longer counts as completed work or shows "Work completed!".
+- **Digestion Speed**: buffered nutrients are released every 5 seconds at any frame rate; at 30 FPS they were released three times too fast.
+- **Freeze When Saving AI Settings**: applying new settings no longer waits for pending AI requests.
+- **Asset Extraction**: extraction never runs on the main thread or twice at once, an interrupted extraction is repeated, and "Start" stays disabled until the assets are ready.
+- **Screen Rotation**: the pet no longer jumps by the height of its speech bubble area.
+- **Overlay Permission**: a revoked permission stops the service with a message instead of crashing it.
+- **Settings**: changing the size, auto-walk, or AI settings no longer starts the pet when it is not running.
+- **Dependencies**: updated `cookie`, `serde_json`, and `url` for RustSec advisories.
+
+### Security
+
+- The AI API key is stored apart from the other settings and excluded from cloud backup and device transfer.
+
+### Changed
+
+- **Gameplay Now Follows the Original Formulas**:
+  - Hunger, thirst, stamina, mood, sleep, petting, and condition modes use the original 15-second logic step, checked against the original C# code.
+  - Work, study, and play pay by efficiency: a well-fed pet earns up to 1.7x, a starving one 0.3x. Study and play no longer cost money. Stopping early keeps the earnings, and an ill pet stops by itself.
+  - All 62 buffs of the content pack work, with their real effects.
+  - Holiday foods are only sold around their holiday. New pets start with $1000.
+- **Livelier Animations**: a happy pet hurries and one in poor condition drags its feet, an ill pet stays put, `StateTwo` clips play, and New Year start-up clips only appear in season. A hungry or thirsty pet asks for food with the original lines.
+- **Redesigned UI**: the floating menu shows bars for every stat, buffs, and job progress that update live; the store filters by category; "Close" is now "Close pet". The settings screen has one start/stop button. Everything follows the system's dark mode and screen density.
+- `versionName` and `versionCode` come from the workspace version in `Cargo.toml`.
+- Releases are signed with the key in `android/release-key.properties` when it exists, and with the debug key otherwise.
+- `unlockall` is no longer suggested in the chat tab. Typing it still works.
+
 ## [v1.0.3] - 2026-10-27
 
 ### Added

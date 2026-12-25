@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#0288D1</color>
-    <color name="primary_dark">#01579B</color>
-    <color name="accent">#00BCD4</color>
     <color name="background">#F5F7FA</color>
-    <color name="card_bg">#FFFFFF</color>
-    <color name="text_main">#212121</color>
-    <color name="text_sub">#757575</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_soft">#EEF2F7</color>
+    <color name="outline">#DCE3EC</color>
+    <color name="primary">#0277BD</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="text_main">#0F172A</color>
+    <color name="text_sub">#5B687A</color>
+    <color name="danger">#C62828</color>
+    <color name="success">#15803D</color>
 </resources>

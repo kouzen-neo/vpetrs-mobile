@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and lower. Never back up the API key or the re-extractable assets. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="vpet_secrets.xml" />
+    <exclude domain="file" path="content/" />
+</full-backup-content>

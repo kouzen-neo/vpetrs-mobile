@@ -43,6 +43,8 @@ object PetBridge {
 
     external fun nativeStartWork(enginePtr: Long, workName: String): String
 
+    external fun nativeDance(enginePtr: Long)
+
     external fun nativeCancelWork(enginePtr: Long): Boolean
 
     external fun nativeAskAi(enginePtr: Long, prompt: String): Boolean

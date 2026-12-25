@@ -85,12 +85,20 @@ pub enum ActionState {
     IdleFidget {
         name: Option<String>,
     },
+    Dancing {
+        loops_remaining: u32,
+    },
     StateOne,
+    /// Deeper variant of [`Self::StateOne`] with the same clip name; returns to it when done.
+    StateTwo {
+        name: String,
+    },
     Sleeping {
         waking: bool,
     },
     Moving {
         dir_x: i32,
+        is_crawl: bool,
         speed_px_per_sec: i32,
         loops_remaining: u32,
     },
@@ -136,7 +144,8 @@ impl ActionState {
             Self::Sleeping { .. } => 10,
             Self::Idle => 20,
             Self::IdleFidget { .. } => 22,
-            Self::StateOne => 25,
+            Self::StateOne | Self::StateTwo { .. } => 25,
+            Self::Dancing { .. } => 36,
             Self::Moving { .. } => 30,
             Self::SideHide { .. } => 35,
             Self::Climbing { .. } => 35,
@@ -206,6 +215,8 @@ pub struct InteractionController {
     prev_mode: ModeType,
     prev_food: f64,
     prev_drink: f64,
+    complain_elapsed_ms: u32,
+    pending_level_up: bool,
     drag_still_elapsed_ms: u32,
 }
 
@@ -225,6 +236,8 @@ impl InteractionController {
             prev_mode: ModeType::Nomal,
             prev_food: 100.0,
             prev_drink: 100.0,
+            complain_elapsed_ms: 0,
+            pending_level_up: false,
             drag_still_elapsed_ms: 0,
         }
     }
@@ -259,8 +272,25 @@ impl InteractionController {
     }
 
     pub fn on_level_up(&mut self, index: &AnimationIndex, world: &mut World) {
+        if matches!(self.state, ActionState::Eating { .. }) {
+            self.pending_level_up = true;
+            return;
+        }
         self.show_bubble("Level UP! ~", 4_000);
         self.request_state(ActionState::LevelUp, true, index, world);
+    }
+
+    pub fn on_dance(&mut self, loops: u32, index: &AnimationIndex, world: &mut World) {
+        world.note_interaction();
+        self.show_bubble("Dancing to the beat! ~", 4_000);
+        self.request_state(
+            ActionState::Dancing {
+                loops_remaining: loops.max(1),
+            },
+            true,
+            index,
+            world,
+        );
     }
 
     pub fn on_think(&mut self, index: &AnimationIndex, world: &mut World) {
@@ -269,6 +299,42 @@ impl InteractionController {
 
     pub fn on_switch(&mut self, kind: SwitchKind, index: &AnimationIndex, world: &mut World) {
         self.request_state(ActionState::Switch { kind }, false, index, world);
+    }
+
+    /// Every now and then ask for food or drink while idle and hungry, more often when it is
+    /// urgent.
+    pub fn complain_if_needed(
+        &mut self,
+        dt_ms: u32,
+        texts: &vpet_content::TextDatabase,
+        index: &AnimationIndex,
+        world: &mut World,
+    ) {
+        if self.state != ActionState::Idle || world.pet.sleeping || self.bubble_text.is_some() {
+            return;
+        }
+        self.complain_elapsed_ms = self.complain_elapsed_ms.saturating_add(dt_ms);
+        if self.complain_elapsed_ms < 15_000 {
+            return;
+        }
+        self.complain_elapsed_ms = 0;
+        let max = world.pet.strength_max();
+        for (food, reserve, kind) in [
+            (true, world.pet.strength_food, SwitchKind::Hunger),
+            (false, world.pet.strength_drink, SwitchKind::Thirsty),
+        ] {
+            let fill = reserve / max;
+            let (roll, seed) = (world.rng.next_u64(), world.rng.next_u64());
+            if !roll.is_multiple_of(if fill < 0.25 { 8 } else { 40 }) {
+                continue;
+            }
+            let (mode, like) = (world.pet.mode, world.pet.likability);
+            if let Some(line) = texts.pick_low_text(food, mode, like, fill, seed) {
+                self.show_bubble(line.text.clone(), 5_000);
+                self.on_switch(kind, index, world);
+                return;
+            }
+        }
     }
 
     #[must_use]
@@ -437,21 +503,16 @@ impl InteractionController {
         world: &mut World,
     ) {
         if zone == HitZone::Pinch {
-            let _ = world.pet_head();
+            world.touch();
             self.show_bubble("Don't pinch my cheeks!", 3_000);
             self.request_state(ActionState::Pinch, false, index, world);
             return;
         }
 
+        world.touch();
         let kind = match zone {
-            HitZone::Head => {
-                let _ = world.pet_head();
-                TouchKind::Head
-            }
-            HitZone::Body => {
-                let _ = world.pet_body();
-                TouchKind::Body
-            }
+            HitZone::Head => TouchKind::Head,
+            HitZone::Body => TouchKind::Body,
             HitZone::Pinch => unreachable!(),
         };
 
@@ -541,7 +602,7 @@ impl InteractionController {
                 self.idle_elapsed_ms = 0;
                 let max_x = (bounds.0 as i32 - sprite_logical.0 as i32).max(0);
                 let roll = world.rng.next_u64() % 100;
-                if roll < 50 && self.auto_walk_enabled {
+                if roll < 50 && self.auto_walk_enabled && world.pet.mode != ModeType::Ill {
                     let towards_wall = world.rng.next_u64() % 100 < 35
                         || pos.0 < bounds.0 as i32 / 3
                         || pos.0 > (bounds.0 as i32 * 2) / 3;
@@ -555,10 +616,12 @@ impl InteractionController {
                     };
 
                     let loops_remaining = if towards_wall { 10 } else { 4 };
+                    let is_crawl = world.rng.next_u64() % 100 < 20;
                     self.request_state(
                         ActionState::Moving {
                             dir_x,
-                            speed_px_per_sec: 56,
+                            is_crawl,
+                            speed_px_per_sec: walk_speed(world.pet.mode, is_crawl),
                             loops_remaining,
                         },
                         false,
@@ -720,6 +783,7 @@ impl InteractionController {
         // Apply horizontal movement during `Moving` and bounce/climb cleanly at screen edges.
         if let ActionState::Moving {
             dir_x,
+            is_crawl,
             speed_px_per_sec,
             loops_remaining: _,
         } = self.state
@@ -760,6 +824,7 @@ impl InteractionController {
                         self.request_state(
                             ActionState::Moving {
                                 dir_x: 1,
+                                is_crawl,
                                 speed_px_per_sec,
                                 loops_remaining: 4,
                             },
@@ -788,6 +853,7 @@ impl InteractionController {
                         self.request_state(
                             ActionState::Moving {
                                 dir_x: -1,
+                                is_crawl,
                                 speed_px_per_sec,
                                 loops_remaining: 4,
                             },
@@ -885,6 +951,15 @@ impl InteractionController {
             ActionState::StateOne => {
                 resolve_chain_start(index, GraphType::StateOne, None, mode, seed, Some(1), false)
             }
+            ActionState::StateTwo { name } => resolve_chain_start(
+                index,
+                GraphType::StateTwo,
+                Some(name.as_str()),
+                mode,
+                seed,
+                Some(1),
+                false,
+            ),
             ActionState::SideHide { left, emerging } => {
                 let gt = match (left, emerging) {
                     (true, false) => GraphType::SideHideLeftMain,
@@ -903,14 +978,11 @@ impl InteractionController {
             }
             ActionState::Moving {
                 dir_x,
+                is_crawl,
                 loops_remaining,
                 ..
             } => {
-                let walk_name = if *dir_x < 0 {
-                    "walk.left"
-                } else {
-                    "walk.right"
-                };
+                let walk_name = walk_clip(mode, *is_crawl, *dir_x < 0);
                 resolve_chain_start(
                     index,
                     GraphType::Move,
@@ -956,6 +1028,15 @@ impl InteractionController {
             ActionState::Saying => {
                 resolve_chain_start(index, GraphType::Say, None, mode, seed, Some(1), false)
             }
+            ActionState::Dancing { loops_remaining } => resolve_chain_start(
+                index,
+                GraphType::Common,
+                Some("music"),
+                mode,
+                seed,
+                Some(*loops_remaining),
+                false,
+            ),
             ActionState::Thinking => resolve_chain_start(
                 index,
                 GraphType::Common,
@@ -1098,7 +1179,9 @@ impl InteractionController {
                     | ActionState::LevelUp
                     | ActionState::Switch { .. }
                     | ActionState::IdleFidget { .. }
+                    | ActionState::Dancing { .. }
                     | ActionState::StateOne
+                    | ActionState::StateTwo { .. }
                     | ActionState::StartUp
                     | ActionState::Saying
                     | ActionState::Thinking
@@ -1114,9 +1197,13 @@ impl InteractionController {
         };
 
         let loop_budget = match &self.state {
+            ActionState::IdleFidget { .. }
+            | ActionState::StateOne
+            | ActionState::StateTwo { .. } => Some(10 + (world.rng.next_u64() % 11) as u32),
             ActionState::Touch { .. } | ActionState::Saying | ActionState::SideHide { .. } => {
                 Some(1)
             }
+            ActionState::Dancing { loops_remaining } => Some(*loops_remaining),
             ActionState::Moving {
                 loops_remaining, ..
             }
@@ -1167,6 +1254,23 @@ impl InteractionController {
                 self.finish_transient_state(index, world);
             }
             SegmentPhase::BLoop { .. } => {
+                if self.state == ActionState::StateOne
+                    && world.rng.next_u64() & 1 == 0
+                    && let Some(name) = prev.name.clone()
+                    && index
+                        .pick(
+                            GraphType::StateTwo,
+                            Some(&name),
+                            AnimatType::AStart,
+                            prev.mode,
+                            prev.seed,
+                        )
+                        .is_some()
+                {
+                    self.state = ActionState::StateTwo { name };
+                    self.enter_state_clip(index, world);
+                    return;
+                }
                 // Wall climbs loop forever until the pet reaches the ceiling.
                 if matches!(
                     self.state,
@@ -1248,6 +1352,26 @@ impl InteractionController {
     }
 
     fn finish_transient_state(&mut self, index: &AnimationIndex, world: &mut World) {
+        // Leaving the deeper state plays the end of the shallower one it came from.
+        if let ActionState::StateTwo { name } = &self.state {
+            let (mode, seed) = (world.pet.mode, world.rng.next_u64());
+            let end = resolve_c_end_or_single(index, GraphType::StateOne, Some(name), mode, seed);
+            if let Some((entry, phase, name)) = end {
+                self.state = ActionState::StateOne;
+                self.active_clip = Some(ActiveClip {
+                    cache_key: clip_cache_key(entry, self.target_px),
+                    graph_type: entry.graph_type,
+                    name,
+                    mode,
+                    phase,
+                    source: entry.source.clone(),
+                    frame_index: 0,
+                    frame_elapsed_ms: 0,
+                    seed,
+                });
+                return;
+            }
+        }
         match self.state {
             ActionState::Raised {
                 dropping: false, ..
@@ -1292,7 +1416,8 @@ impl InteractionController {
                 let dir_x = if left { 1 } else { -1 };
                 self.state = ActionState::Moving {
                     dir_x,
-                    speed_px_per_sec: 48,
+                    is_crawl: false,
+                    speed_px_per_sec: walk_speed(world.pet.mode, false),
                     loops_remaining: 3,
                 };
                 self.active_clip = None;
@@ -1302,17 +1427,50 @@ impl InteractionController {
             _ => {}
         }
 
+        if self.pending_level_up {
+            self.pending_level_up = false;
+            self.show_bubble("Level UP! ~", 4_000);
+            self.state = ActionState::LevelUp;
+            self.active_clip = None;
+            self.enter_state_clip(index, world);
+            return;
+        }
+
         self.state = if world.pet.sleeping {
             ActionState::Sleeping { waking: false }
         } else if let Some(work) = &world.active_work {
             ActionState::Working {
-                graph: work.graph.clone(),
+                graph: work.spec.graph.clone(),
             }
         } else {
             ActionState::Idle
         };
         self.active_clip = None;
         self.enter_state_clip(index, world);
+    }
+}
+
+/// Walk clip for the current mood: a happy pet hurries, one in poor condition drags its feet.
+const fn walk_clip(mode: ModeType, is_crawl: bool, left: bool) -> &'static str {
+    match (is_crawl, mode, left) {
+        (true, _, true) => "crawl.left",
+        (true, _, false) => "crawl.right",
+        (false, ModeType::Happy, true) => "walk.left.faster",
+        (false, ModeType::Happy, false) => "walk.right.faster",
+        (false, ModeType::PoorCondition, true) => "walk.left.slow",
+        (false, ModeType::PoorCondition, false) => "walk.right.slow",
+        (false, _, true) => "walk.left",
+        (false, _, false) => "walk.right",
+    }
+}
+
+/// Speed in logical pixels per second matching [`walk_clip`].
+const fn walk_speed(mode: ModeType, is_crawl: bool) -> i32 {
+    match (is_crawl, mode) {
+        (true, _) => 36,
+        (false, ModeType::Happy) => 80,
+        (false, ModeType::PoorCondition) => 40,
+        (false, _) => 56,
     }
 }
 
@@ -1327,7 +1485,8 @@ fn resolve_chain_start<'a>(
 ) -> Option<(&'a AnimationEntry, SegmentPhase, Option<String>)> {
     let owned_name = name.map(str::to_owned);
     if let Some(a) = index.pick(graph_type, name, AnimatType::AStart, mode, seed) {
-        return Some((a, SegmentPhase::AStart, owned_name));
+        // Stay with the picked variant for the loop and end segments.
+        return Some((a, SegmentPhase::AStart, Some(a.name.clone())));
     }
     if let Some(b) = index.pick(graph_type, name, AnimatType::BLoop, mode, seed) {
         return Some((
@@ -1369,8 +1528,6 @@ fn resolve_c_end_or_single<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
     use vpet_content::TextDatabase;
 
@@ -1396,11 +1553,10 @@ mod tests {
 
     #[test]
     fn headless_state_machine_chains_abc_segments_and_edge_bounces_on_real_vup() {
-        let vup_dir =
-            Path::new("/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core/pet/vup");
-        if !vup_dir.exists() {
+        let Some(core) = vpet_content::testing::core_dir() else {
             return;
-        }
+        };
+        let vup_dir = &core.join("pet/vup");
 
         let idx = AnimationIndex::scan_pet_dir("vup", vup_dir);
         let texts = TextDatabase::default();
@@ -1425,6 +1581,7 @@ mod tests {
         assert!(!ctrl.request_state(
             ActionState::Moving {
                 dir_x: -1,
+                is_crawl: false,
                 speed_px_per_sec: 100,
                 loops_remaining: 2,
             },
@@ -1490,6 +1647,7 @@ mod tests {
         ctrl.request_state(
             ActionState::Moving {
                 dir_x: -1,
+                is_crawl: false,
                 speed_px_per_sec: 100,
                 loops_remaining: 2,
             },
@@ -1545,7 +1703,10 @@ mod tests {
         assert!(matches!(ctrl.state(), ActionState::Eating { .. }));
 
         // Test level up animation
+        // ... which waits until the meal is finished.
         ctrl.on_level_up(&idx, &mut world);
+        assert!(matches!(ctrl.state(), ActionState::Eating { .. }));
+        ctrl.finish_transient_state(&idx, &mut world);
         assert_eq!(ctrl.state(), &ActionState::LevelUp);
 
         // Test startup & shutdown
@@ -1553,5 +1714,61 @@ mod tests {
         assert_eq!(ctrl.state(), &ActionState::StartUp);
         ctrl.trigger_shutdown(&idx, &mut world);
         assert!(matches!(ctrl.state(), ActionState::Shutdown { .. }));
+    }
+
+    #[test]
+    fn walk_clip_and_speed_follow_the_mood() {
+        assert_eq!(walk_clip(ModeType::Happy, false, true), "walk.left.faster");
+        assert_eq!(walk_clip(ModeType::Nomal, false, false), "walk.right");
+        assert_eq!(
+            walk_clip(ModeType::PoorCondition, false, false),
+            "walk.right.slow"
+        );
+        assert!(walk_speed(ModeType::Happy, false) > walk_speed(ModeType::Nomal, false));
+        assert!(walk_speed(ModeType::Nomal, false) > walk_speed(ModeType::PoorCondition, false));
+    }
+
+    #[test]
+    fn real_pack_has_every_gait_and_the_deeper_state() {
+        let Some(core) = vpet_content::testing::core_dir() else {
+            return;
+        };
+        let idx = AnimationIndex::scan_pet_dir("vup", &core.join("pet/vup"));
+        for (mode, left) in [
+            (ModeType::Happy, true),
+            (ModeType::Happy, false),
+            (ModeType::Nomal, true),
+            (ModeType::Nomal, false),
+            (ModeType::PoorCondition, true),
+            (ModeType::PoorCondition, false),
+        ] {
+            let name = walk_clip(mode, false, left);
+            for animat in [AnimatType::AStart, AnimatType::BLoop, AnimatType::CEnd] {
+                assert!(
+                    idx.pick(GraphType::Move, Some(name), animat, mode, 0)
+                        .is_some(),
+                    "{name} {animat:?}"
+                );
+            }
+        }
+
+        // The deeper state is entered from the first one and leads back to its end segment.
+        let mut world = World::new("default", "Loris", 1);
+        let mut ctrl = InteractionController::new(250, false);
+        let mut deeper = 0;
+        for _ in 0..40 {
+            ctrl.request_state(ActionState::StateOne, true, &idx, &mut world);
+            for _ in 0..80 {
+                ctrl.on_segment_finished(&idx, &mut world);
+                if matches!(ctrl.state(), ActionState::StateTwo { .. }) {
+                    deeper += 1;
+                }
+                if *ctrl.state() == ActionState::Idle {
+                    break;
+                }
+            }
+            assert_eq!(*ctrl.state(), ActionState::Idle, "never came back");
+        }
+        assert!(deeper > 0);
     }
 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and higher. Never back up the API key or the re-extractable assets. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="vpet_secrets.xml" />
+        <exclude domain="file" path="content/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="vpet_secrets.xml" />
+        <exclude domain="file" path="content/" />
+    </device-transfer>
+</data-extraction-rules>
