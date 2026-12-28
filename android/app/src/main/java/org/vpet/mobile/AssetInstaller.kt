@@ -15,6 +15,7 @@ object AssetInstaller {
         "info.lps",
         "pet/vup/SideHide_Left_Main",
         "pet/vup/Gift",
+        "photo",
         "image/food/三明治.png"
     )
 

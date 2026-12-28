@@ -53,6 +53,14 @@ object PetBridge {
 
     external fun nativeSave(enginePtr: Long)
 
+    /** Daily-life state, or the photo list when [gallery] is set. */
+    external fun nativeLifeJson(enginePtr: Long, gallery: Boolean): String
+
+    /** Run a menu command such as `trip:Park`; returns `ok` or what went wrong. */
+    external fun nativeLifeAction(enginePtr: Long, action: String): String
+
+    external fun nativeSetScreen(enginePtr: Long, on: Boolean)
+
     external fun nativeSetPos(enginePtr: Long, x: Int, y: Int)
 
     external fun nativeGetPosX(enginePtr: Long): Int

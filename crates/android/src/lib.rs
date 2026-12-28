@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod anim;
+pub mod life;
 pub mod persistence;
 
 use std::{
@@ -75,6 +76,7 @@ pub struct MobileEngine {
     pub cached_bubble: Option<Pixmap>,
     pub composited: Option<Pixmap>,
     pub last_autosave: Instant,
+    pub life: life::LifeState,
 }
 
 impl MobileEngine {
@@ -119,6 +121,7 @@ impl MobileEngine {
             World::new("default", "Loris", seed)
         });
 
+        world.statistics.count("stat_open_times", 1.0);
         let mut anim = InteractionController::new(target_px, true);
         if let Some(work) = &world.active_work {
             let graph = work.spec.graph.clone();
@@ -214,6 +217,7 @@ impl MobileEngine {
             cached_bubble: None,
             composited: None,
             last_autosave: Instant::now(),
+            life: life::LifeState::default(),
         })
     }
 
@@ -224,6 +228,7 @@ impl MobileEngine {
                 .request_state(ActionState::Idle, true, &self.anim_index, &mut self.world);
             self.anim.show_bubble(report.message(), 6_000);
         }
+        self.life_tick(f64::from(dt_seconds));
         if self.world.pet.level > prev_level {
             self.anim.on_level_up(&self.anim_index, &mut self.world);
         }
@@ -304,7 +309,15 @@ impl MobileEngine {
             {
                 let safe_idx = frame_idx % clip.frames.len();
                 if self.last_clip_key != key || self.last_frame_idx != safe_idx {
-                    self.cached_sprite = Some(clip.frames[safe_idx].pixmap.clone());
+                    let mut sprite = clip.frames[safe_idx].pixmap.clone();
+                    // Only a grey shadow is left behind while the pet travels.
+                    if self.world.trip.is_some() {
+                        for px in Arc::make_mut(&mut sprite).data_mut().as_chunks_mut::<4>().0 {
+                            let grey = (u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 6;
+                            px[..3].fill(grey as u8);
+                        }
+                    }
+                    self.cached_sprite = Some(sprite);
                     self.last_clip_key = key;
                     self.last_frame_idx = safe_idx;
                     changed = true;
@@ -373,6 +386,9 @@ impl MobileEngine {
             f64::from(pet_y),
         );
 
+        if event.starts_with("tap") && self.busy_travelling() {
+            return "travelling".to_owned();
+        }
         match event {
             "tap" => {
                 self.anim.on_click_zone(
@@ -428,6 +444,9 @@ impl MobileEngine {
     }
 
     pub fn feed(&mut self, food_name: &str) -> String {
+        if self.busy_travelling() {
+            return "feed_error: the pet is away on a trip".to_owned();
+        }
         let now_unix = unix_now();
         let is_medicine = food_name.eq_ignore_ascii_case("medicine")
             || food_name.eq_ignore_ascii_case("pill")
@@ -453,6 +472,7 @@ impl MobileEngine {
                     likability: 3.0,
                     buffs: Vec::new(),
                     buff_time_mins: 0,
+                    category: "Drug".to_owned(),
                 },
                 med_icon,
                 "eat".to_owned(),
@@ -539,6 +559,9 @@ impl MobileEngine {
     }
 
     pub fn toggle_sleep(&mut self) -> bool {
+        if self.busy_travelling() {
+            return self.world.pet.sleeping;
+        }
         let is_sleeping = self.anim.toggle_sleep(&self.anim_index, &mut self.world);
         if is_sleeping {
             self.anim.show_bubble("Going to sleep... Zzz", 3_000);
@@ -584,9 +607,11 @@ impl MobileEngine {
     }
 
     pub fn dance(&mut self) {
-        if self.world.active_work.is_some() || self.world.pet.sleeping {
+        if self.busy_travelling() {
+        } else if self.world.active_work.is_some() || self.world.pet.sleeping {
             self.anim.show_bubble("Not right now...", 3_000);
         } else {
+            self.world.statistics.count("stat_music", 1.0);
             self.anim.on_dance(6, &self.anim_index, &mut self.world);
         }
     }
@@ -614,14 +639,27 @@ impl MobileEngine {
     }
 
     pub fn get_food_list_json(&self) -> String {
-        let foods: Vec<serde_json::Value> = self
-            .content
-            .foods
-            .on_sale(unix_now())
+        let on_sale = self.content.foods.on_sale(unix_now());
+        // The bag also lists what was bought before its season ended.
+        let kept: Vec<_> = self
+            .world
+            .inventory
+            .to_items()
+            .iter()
+            .filter_map(|item| self.content.foods.get(&item.id))
+            .filter(|food| on_sale.iter().all(|f| f.name != food.name))
+            .collect();
+        let on_sale_count = on_sale.len();
+        let foods: Vec<serde_json::Value> = on_sale
             .into_iter()
-            .map(|f| {
+            .chain(kept)
+            .enumerate()
+            .map(|(at, f)| (at < on_sale_count, f))
+            .map(|(sold, f)| {
                 serde_json::json!({
+                    "sold": sold,
                     "name": f.name,
+                    "owned": self.world.inventory.count(&f.name),
                     "category": f.category,
                     "price": f.price,
                     "exp": f.exp,
@@ -765,6 +803,7 @@ fn default_snack_effect() -> FoodEffect {
         likability: 1.0,
         buffs: Vec::new(),
         buff_time_mins: 0,
+        category: "Snack".to_owned(),
     }
 }
 
@@ -1122,6 +1161,58 @@ pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeSay(
         &engine.anim_index,
         &mut engine.world,
     );
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeLifeJson(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    gallery: jboolean,
+) -> jstring {
+    if engine_ptr == 0 {
+        return std::ptr::null_mut();
+    }
+    let engine = unsafe { &*(engine_ptr as *const MobileEngine) };
+    let json = if gallery == JNI_TRUE {
+        engine.gallery_json()
+    } else {
+        engine.life_json()
+    };
+    env.new_string(json)
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeLifeAction(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    action: JString,
+) -> jstring {
+    if engine_ptr == 0 {
+        return std::ptr::null_mut();
+    }
+    let engine = unsafe { &mut *(engine_ptr as *mut MobileEngine) };
+    let action: String = env
+        .get_string(&action)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    env.new_string(engine.life_action(&action))
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vpet_mobile_PetBridge_nativeSetScreen(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    on: jboolean,
+) {
+    if engine_ptr != 0 {
+        let engine = unsafe { &mut *(engine_ptr as *mut MobileEngine) };
+        engine.set_screen(on == JNI_TRUE);
+    }
 }
 
 #[unsafe(no_mangle)]

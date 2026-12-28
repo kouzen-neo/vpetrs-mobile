@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use vpet_content::{
     AnimatType, AnimationEntry, AnimationIndex, AnimationSource, GraphType, PetConfig,
 };
+use vpet_core::behaviour::{
+    IDLE_PERIOD_MS, IdleChoice, Liveliness, idle_choice, loop_duration, loops_done,
+};
 use vpet_core::{ModeType, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +99,11 @@ pub enum ActionState {
     Sleeping {
         waking: bool,
     },
+    /// Dozing on its own; `away` naps last until the user is back.
+    Nap {
+        away: bool,
+    },
+    BDay,
     Moving {
         dir_x: i32,
         is_crawl: bool,
@@ -143,7 +151,7 @@ impl ActionState {
         match self {
             Self::Sleeping { .. } => 10,
             Self::Idle => 20,
-            Self::IdleFidget { .. } => 22,
+            Self::IdleFidget { .. } | Self::Nap { .. } => 22,
             Self::StateOne | Self::StateTwo { .. } => 25,
             Self::Dancing { .. } => 36,
             Self::Moving { .. } => 30,
@@ -151,6 +159,7 @@ impl ActionState {
             Self::Climbing { .. } => 35,
             Self::Falling { .. } => 35,
             Self::Saying => 40,
+            Self::BDay => 38,
             Self::Thinking => 45,
             Self::Working { .. } => 50,
             Self::Switch { .. } => 60,
@@ -218,6 +227,16 @@ pub struct InteractionController {
     complain_elapsed_ms: u32,
     pending_level_up: bool,
     drag_still_elapsed_ms: u32,
+    liveliness: Liveliness,
+    naps: bool,
+    night: bool,
+    /// Away on a trip or focusing: nothing starts on its own.
+    busy: bool,
+    /// Loops of the standing animation since the pet last did something.
+    idle_loops: u32,
+    /// Loops of the current fidget, pose or nap.
+    pose_loops: u32,
+    wants_talk: bool,
 }
 
 impl InteractionController {
@@ -239,6 +258,13 @@ impl InteractionController {
             complain_elapsed_ms: 0,
             pending_level_up: false,
             drag_still_elapsed_ms: 0,
+            liveliness: Liveliness::Calm,
+            naps: true,
+            night: false,
+            busy: false,
+            idle_loops: 0,
+            pose_loops: 0,
+            wants_talk: false,
         }
     }
 
@@ -291,6 +317,31 @@ impl InteractionController {
             index,
             world,
         );
+    }
+
+    /// The player's preferences and the hour, set by the engine as they change.
+    pub fn set_rhythm(&mut self, liveliness: Liveliness, naps: bool, night: bool, busy: bool) {
+        self.liveliness = liveliness;
+        self.naps = naps;
+        self.night = night;
+        self.busy = busy;
+    }
+
+    /// Whether the pet felt like saying something since the last call.
+    pub fn take_talk(&mut self) -> bool {
+        std::mem::take(&mut self.wants_talk)
+    }
+
+    /// End a nap taken on the pet's own.
+    pub fn wake_nap(&mut self, index: &AnimationIndex, world: &mut World) {
+        if matches!(self.state, ActionState::Nap { .. }) {
+            self.finish_transient_state(index, world);
+        }
+    }
+
+    pub fn on_bday(&mut self, index: &AnimationIndex, world: &mut World) {
+        self.show_bubble("Happy Birthday! ~", 5_000);
+        self.request_state(ActionState::BDay, true, index, world);
     }
 
     pub fn on_think(&mut self, index: &AnimationIndex, world: &mut World) {
@@ -390,7 +441,18 @@ impl InteractionController {
         if !force && next.priority() < self.state.priority() {
             return false;
         }
+        if matches!(
+            next,
+            ActionState::Touch { .. }
+                | ActionState::Pinch
+                | ActionState::Raised { .. }
+                | ActionState::Eating { .. }
+                | ActionState::IdleFidget { .. }
+        ) {
+            self.idle_loops = 0;
+        }
         self.state = next;
+        self.pose_loops = 0;
         self.idle_elapsed_ms = 0;
         self.walk_subpx = 0.0;
         self.enter_state_clip(index, world);
@@ -595,43 +657,55 @@ impl InteractionController {
             self.prev_drink = world.pet.strength_drink;
         }
 
-        // Trigger occasional auto-walk, idle fidget, or alternate state from Default Idle.
-        if matches!(self.state, ActionState::Idle) && !world.pet.sleeping {
+        // Every 15 seconds an idle pet decides whether to do something (`EventTimer`).
+        if matches!(self.state, ActionState::Idle) && !world.pet.sleeping && !self.busy {
             self.idle_elapsed_ms = self.idle_elapsed_ms.saturating_add(dt_ms);
-            if self.idle_elapsed_ms >= 5_000 {
+            if self.idle_elapsed_ms >= IDLE_PERIOD_MS {
                 self.idle_elapsed_ms = 0;
                 let max_x = (bounds.0 as i32 - sprite_logical.0 as i32).max(0);
-                let roll = world.rng.next_u64() % 100;
-                if roll < 50 && self.auto_walk_enabled && world.pet.mode != ModeType::Ill {
-                    let towards_wall = world.rng.next_u64() % 100 < 35
-                        || pos.0 < bounds.0 as i32 / 3
-                        || pos.0 > (bounds.0 as i32 * 2) / 3;
+                let roll = world.rng.next_u64();
+                let next = match idle_choice(roll, self.liveliness, self.idle_loops, self.night) {
+                    IdleChoice::Move
+                        if self.auto_walk_enabled && world.pet.mode != ModeType::Ill =>
+                    {
+                        let towards_wall = world.rng.next_u64() % 100 < 35
+                            || pos.0 < bounds.0 as i32 / 3
+                            || pos.0 > (bounds.0 as i32 * 2) / 3;
 
-                    let dir_x = if towards_wall {
-                        if pos.0 < max_x / 2 { -1 } else { 1 }
-                    } else if world.rng.next_u64() & 1 == 0 {
-                        -1
-                    } else {
-                        1
-                    };
+                        let dir_x = if towards_wall {
+                            if pos.0 < max_x / 2 { -1 } else { 1 }
+                        } else if world.rng.next_u64() & 1 == 0 {
+                            -1
+                        } else {
+                            1
+                        };
 
-                    let loops_remaining = if towards_wall { 10 } else { 4 };
-                    let is_crawl = world.rng.next_u64() % 100 < 20;
-                    self.request_state(
-                        ActionState::Moving {
-                            dir_x,
-                            is_crawl,
-                            speed_px_per_sec: walk_speed(world.pet.mode, is_crawl),
-                            loops_remaining,
-                        },
-                        false,
-                        index,
-                        world,
-                    );
-                } else if roll < 78 {
-                    self.request_state(ActionState::IdleFidget { name: None }, false, index, world);
-                } else {
-                    self.request_state(ActionState::StateOne, false, index, world);
+                        let loops_remaining = if towards_wall { 10 } else { 4 };
+                        let is_crawl = world.rng.next_u64() % 100 < 20;
+                        self.request_state(
+                            ActionState::Moving {
+                                dir_x,
+                                is_crawl,
+                                speed_px_per_sec: walk_speed(world.pet.mode, is_crawl),
+                                loops_remaining,
+                            },
+                            false,
+                            index,
+                            world,
+                        );
+                        None
+                    }
+                    IdleChoice::Fidget => Some(ActionState::IdleFidget { name: None }),
+                    IdleChoice::Pose => Some(ActionState::StateOne),
+                    IdleChoice::Nap if self.naps => Some(ActionState::Nap { away: false }),
+                    IdleChoice::Talk => {
+                        self.wants_talk = true;
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    self.request_state(next, false, index, world);
                 }
             }
         }
@@ -896,12 +970,34 @@ impl InteractionController {
                 clip.frame_index += 1;
             } else {
                 clip.frame_index = 0;
+                if self.state == ActionState::Idle {
+                    self.idle_loops = self.idle_loops.saturating_add(1);
+                }
                 match &mut clip.phase {
                     SegmentPhase::AStart | SegmentPhase::CEnd => {
                         clip_finished = true;
                         break;
                     }
                     SegmentPhase::BLoop { remaining_loops } => {
+                        // Fidgets, poses and naps end by chance once past their duration.
+                        let duration = match self.state {
+                            ActionState::IdleFidget { .. }
+                            | ActionState::StateOne
+                            | ActionState::StateTwo { .. } => {
+                                Some(loop_duration(clip.name.as_deref().unwrap_or_default()))
+                            }
+                            ActionState::Nap { away: false } => {
+                                Some(loop_duration("sleep") * if self.night { 3 } else { 1 })
+                            }
+                            _ => None,
+                        };
+                        if let Some(duration) = duration {
+                            self.pose_loops = self.pose_loops.saturating_add(1);
+                            if loops_done(world.rng.next_u64(), self.pose_loops, duration) {
+                                clip_finished = true;
+                                break;
+                            }
+                        }
                         if let Some(rem) = remaining_loops {
                             *rem = rem.saturating_sub(1);
                             if *rem == 0 {
@@ -970,9 +1066,18 @@ impl InteractionController {
                 resolve_chain_start(index, gt, None, mode, seed, Some(1), false)
                     .or_else(|| resolve_c_end_or_single(index, gt, None, mode, seed))
             }
-            ActionState::Sleeping { waking: false } => {
+            ActionState::Sleeping { waking: false } | ActionState::Nap { .. } => {
                 resolve_chain_start(index, GraphType::Sleep, None, mode, seed, None, true)
             }
+            ActionState::BDay => resolve_chain_start(
+                index,
+                GraphType::Common,
+                Some("bday"),
+                mode,
+                seed,
+                Some(2),
+                false,
+            ),
             ActionState::Sleeping { waking: true } => {
                 resolve_c_end_or_single(index, GraphType::Sleep, None, mode, seed)
             }
@@ -1182,6 +1287,8 @@ impl InteractionController {
                     | ActionState::Dancing { .. }
                     | ActionState::StateOne
                     | ActionState::StateTwo { .. }
+                    | ActionState::Nap { .. }
+                    | ActionState::BDay
                     | ActionState::StartUp
                     | ActionState::Saying
                     | ActionState::Thinking
@@ -1197,12 +1304,10 @@ impl InteractionController {
         };
 
         let loop_budget = match &self.state {
-            ActionState::IdleFidget { .. }
-            | ActionState::StateOne
-            | ActionState::StateTwo { .. } => Some(10 + (world.rng.next_u64() % 11) as u32),
-            ActionState::Touch { .. } | ActionState::Saying | ActionState::SideHide { .. } => {
-                Some(1)
-            }
+            ActionState::Touch { .. }
+            | ActionState::Saying
+            | ActionState::BDay
+            | ActionState::SideHide { .. } => Some(1),
             ActionState::Dancing { loops_remaining } => Some(*loops_remaining),
             ActionState::Moving {
                 loops_remaining, ..
@@ -1255,7 +1360,10 @@ impl InteractionController {
             }
             SegmentPhase::BLoop { .. } => {
                 if self.state == ActionState::StateOne
-                    && world.rng.next_u64() & 1 == 0
+                    && world
+                        .rng
+                        .next_u64()
+                        .is_multiple_of(u64::from(2 + self.idle_loops))
                     && let Some(name) = prev.name.clone()
                     && index
                         .pick(
@@ -1268,6 +1376,8 @@ impl InteractionController {
                         .is_some()
                 {
                     self.state = ActionState::StateTwo { name };
+                    self.idle_loops = self.idle_loops.saturating_add(1);
+                    self.pose_loops = 0;
                     self.enter_state_clip(index, world);
                     return;
                 }

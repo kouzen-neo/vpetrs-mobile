@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
+### Added
+
+- **Calmer, VPet-like rhythm**: the pet decides what to do every 15 seconds with the original's odds, takes random naps and plays poses; liveliness is a setting.
+- **Daily life**: greetings by the hour, sleepy nights, noticing when you are away, a daily gift, Focus mode (25 min study, 5 min break).
+- **Travel** with souvenirs, a **work schedule** with agency packages, and a **photo gallery** (about 200 pictures from VPet, unlocked by playing or bought).
+- A **Backpack**, food search within it, and a Birthday party button.
+- Gemini and Anthropic chat presets next to OpenAI-compatible servers.
+
+### Changed
+
+- The menu is rebuilt as a bottom sheet laid out like the desktop pet's menu, in the same colours.
+- The Store now **buys into the Backpack**; eating happens from the Backpack.
+- Quick Snack and Quick Drink pick a random cheap or owned food.
+- The animation pack is version 16 (it now includes the gallery), so it is downloaded again once.
+
+## [1.6.0]
+
 ### Changed
 
 - **Animations are downloaded on first start** instead of being bundled in the APK. The download runs in the background over several connections, can be paused, resumed or cancelled, survives lost connections and restarts, asks before using mobile data and is checked with SHA-256.

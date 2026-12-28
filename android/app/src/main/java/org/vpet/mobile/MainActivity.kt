@@ -348,7 +348,7 @@ class MainActivity : AppCompatActivity() {
 
         card().apply {
             add(text("AI chat", 16f, bold = true))
-            add(text("Works with any OpenAI-compatible server.", 13f, textSub), top = 2)
+            add(text("OpenAI-compatible servers, Gemini or Anthropic.", 13f, textSub), top = 2)
             val presets = row()
             PRESETS.forEachIndexed { index, (label, url, name) ->
                 presets.addView(
@@ -401,10 +401,9 @@ class MainActivity : AppCompatActivity() {
         const val DEFAULT_AI_PROMPT =
             "You are Loris, a lively and affectionate desktop pet. Keep replies concise (1-2 short sentences)."
         val PRESETS = listOf(
-            Triple("9router Local", DEFAULT_AI_BASE, DEFAULT_AI_MODEL),
-            Triple("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-            Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-            Triple("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile")
+            Triple("OpenAI compatible", DEFAULT_AI_BASE, DEFAULT_AI_MODEL),
+            Triple("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
+            Triple("Anthropic", "https://api.anthropic.com/v1", "claude-opus-5-6")
         )
     }
 }

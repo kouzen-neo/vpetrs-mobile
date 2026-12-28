@@ -47,11 +47,12 @@ VPetRSmobile solves this by decoupling the native Rust engine from the UI, rende
 - **In-Overlay Floating Menu:**
   - Long-press the pet to open an overlay card with stat bars, buffs, and job progress, in light or dark mode:
     - **Chat:** Talk with the pet via AI, read speech bubble answers, or run dev cheats (`unlockall`).
-    - **Feed:** Quick snacks, or the full store with search, categories, pictures, and effects.
+    - **Store and Backpack:** search, categories, pictures and effects; the Store buys, the Backpack feeds. Quick Snack and Quick Drink pick at random.
+    - **Travel, Schedule, Gallery, Focus mode and Settings.**
     - **Work:** Start any of the 13 work, study, or play tasks with their duration and best reward.
     - **Sleep**, **Dance**, **App settings**, and **Close pet**.
 - **Live Scale Slider:** Resize the pet dynamically from 160 px to 500 px with instantaneous overlay layout adjustment and font scaling.
-- **AI Chat (LLM):** Background non-blocking worker thread compatible with OpenAI, Ollama, DeepSeek, vLLM, and LM Studio endpoints (defaults to `http://localhost:20128/v1` or `http://10.0.2.2:20128/v1`). Supports standard JSON and streaming SSE chunks with speech bubble responses.
+- **AI Chat (LLM):** Background non-blocking worker thread compatible with OpenAI-compatible servers (Ollama, vLLM, LM Studio, Gemini) and the Anthropic API (defaults to `http://localhost:20128/v1` or `http://10.0.2.2:20128/v1`). Supports standard JSON and streaming SSE chunks with speech bubble responses.
 - **Crash-Safe Saves & Screen-Off Efficiency:**
   - Saves are serialized atomically with 5 rotating backups (`*.mpak`, `*.bak.1`–`*.bak.5`).
   - Automatically saves and pauses frame ticks on `ACTION_SCREEN_OFF` to eliminate background battery drain when the screen is locked.
@@ -82,7 +83,7 @@ The APK holds no artwork, so building it needs no assets:
 
 ### 2. Animations on the phone
 
-On first start, tap **Download animations**. The app fetches the animation pack (about 1 GB) from this repository's `assets-v15` release:
+On first start, tap **Download animations**. The app fetches the animation pack (about 1.1 GB) from this repository's `assets-v16` release:
 
 - runs in the background with a notification, over four connections;
 - can be paused, resumed or cancelled, and continues after a lost connection or a restart;
@@ -111,7 +112,7 @@ Add these repository secrets once (Settings > Secrets and variables > Actions):
 
 Create the key with `keytool -genkeypair -keystore release.jks -alias vpet -keyalg RSA -keysize 4096 -validity 10000` and keep a backup: without it, installed apps cannot be updated.
 
-Then set `version` in `Cargo.toml` and push a matching tag (`v1.6.0`). The Release workflow publishes the animation pack if it is missing (from the VPet commit pinned in `scripts/assets.env`) and a signed APK as a pre-release.
+Then set `version` in `Cargo.toml` and push a matching tag (`v1.7.0`). The Release workflow publishes the animation pack if it is missing (from the VPet commit pinned in `scripts/assets.env`) and a signed APK as a pre-release.
 
 ## Touch Gestures & Controls
 

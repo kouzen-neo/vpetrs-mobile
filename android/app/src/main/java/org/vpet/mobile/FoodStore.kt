@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.zip.ZipFile
 
 /** Decodes food pictures at about [sizePx] on a background thread. */
 class FoodImages(private val sizePx: Int) {
@@ -40,31 +41,57 @@ class FoodImages(private val sizePx: Int) {
         executor.shutdownNow()
     }
 
+    /** [path] is a file, or `archive::entry` for a picture inside a zip. */
     private fun decode(path: String): Bitmap? {
+        val bytes = if ("::" in path) {
+            runCatching {
+                ZipFile(path.substringBefore("::")).use { zip ->
+                    zip.getEntry(path.substringAfter("::"))?.let { zip.getInputStream(it).readBytes() }
+                }
+            }.getOrNull() ?: return null
+        } else {
+            null
+        }
+        fun read(options: BitmapFactory.Options) =
+            if (bytes == null) BitmapFactory.decodeFile(path, options)
+            else BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, options)
+        read(options)
         options.inSampleSize = 1
         while (minOf(options.outWidth, options.outHeight) / (options.inSampleSize * 2) >= sizePx) {
             options.inSampleSize *= 2
         }
         options.inJustDecodeBounds = false
-        return BitmapFactory.decodeFile(path, options)
+        return read(options)
     }
 }
 
 class FoodAdapter(
     private val ui: Ui,
     private val images: FoodImages,
-    private val foods: List<JSONObject>,
-    private val onBuy: (String) -> Unit
+    private var foods: List<JSONObject>,
+    private val bag: Boolean,
+    private val onPick: (String) -> Unit
 ) : BaseAdapter() {
-    private var shown = foods
+    private var shown = foods.filter { it.optBoolean("sold", true) }
 
     private class Row(val icon: ImageView, val name: TextView, val details: TextView, val buy: Button)
 
+    private var query = ""
+    private var category: String? = null
+
+    /** Show fresh counts after a purchase, keeping the filter. */
+    fun update(next: List<JSONObject>) {
+        foods = next
+        filter(query, category)
+    }
+
     fun filter(query: String, category: String?) {
+        this.query = query
+        this.category = category
         shown = foods.filter {
-            it.optString("name").contains(query, ignoreCase = true) &&
+            (if (bag) it.optInt("owned") > 0 else it.optBoolean("sold", true)) &&
+                it.optString("name").contains(query, ignoreCase = true) &&
                 (category == null || it.optString("category") == category)
         }
         notifyDataSetChanged()
@@ -82,14 +109,15 @@ class FoodAdapter(
         val food = shown[position]
         val name = food.optString("name")
         images.load(food.optString("image_path"), row.icon)
-        row.name.text = name
+        val owned = food.optInt("owned")
+        row.name.text = if (owned > 0) "$name  ×$owned" else name
         row.details.text = listOf("effects", "buffs", "desc")
             .map { food.optString(it).trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
-        row.buy.text = Ui.price(food.optDouble("price", 0.0))
-        row.buy.contentDescription = "Buy $name"
-        row.buy.setOnClickListener { onBuy(name) }
+        row.buy.text = if (bag) "Use" else "Buy\n${Ui.price(food.optDouble("price", 0.0))}"
+        row.buy.contentDescription = if (bag) "Use $name" else "Buy $name"
+        row.buy.setOnClickListener { onPick(name) }
         return view
     }
 
@@ -101,7 +129,7 @@ class FoodAdapter(
         row().apply {
             background = shape(soft, 12)
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            addView(icon, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) })
+            addView(icon, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(10) })
             addView(column().apply {
                 add(name)
                 add(details)

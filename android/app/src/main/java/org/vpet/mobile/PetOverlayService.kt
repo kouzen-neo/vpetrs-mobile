@@ -72,10 +72,12 @@ class PetOverlayService : Service() {
                     isRunning = false
                     handler.removeCallbacks(tickRunnable)
                     if (enginePtr != 0L) {
+                        PetBridge.nativeSetScreen(enginePtr, false)
                         PetBridge.nativeSave(enginePtr)
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    if (enginePtr != 0L) PetBridge.nativeSetScreen(enginePtr, true)
                     if (!isRunning && petView != null) {
                         isRunning = true
                         lastFrameTime = SystemClock.uptimeMillis()
@@ -249,7 +251,7 @@ class PetOverlayService : Service() {
         windowManager?.addView(petView, layoutParams)
         windowManager?.takeIf { enginePtr != 0L }?.let { wm ->
             layoutParams?.let { params ->
-                menu = PetMenu(this, wm, enginePtr, { params }, { stopSelf() })
+                menu = PetMenu(this, wm, enginePtr) { stopSelf() }
             }
         }
 
@@ -271,7 +273,7 @@ class PetOverlayService : Service() {
                 }
             }
             ACTION_CHAT -> {
-                showMenu()
+                showMenu(PetMenu.Page.CHAT)
             }
             ACTION_STOP -> {
                 stopSelf()
@@ -346,8 +348,8 @@ class PetOverlayService : Service() {
         // Keep running as a floating companion even when user closes MainActivity from recents
     }
 
-    private fun showMenu(tab: PetMenu.Tab = PetMenu.Tab.CHAT) {
-        menu?.show(tab)
+    private fun showMenu(page: PetMenu.Page = PetMenu.Page.MAIN) {
+        menu?.show(page)
     }
 
     private fun createNotificationChannel() {

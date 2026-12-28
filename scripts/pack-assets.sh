@@ -24,15 +24,10 @@ import zipfile
 core_dir, out_dir, version, licence = sys.argv[1:]
 out_zip = os.path.join(out_dir, "0000_core.zip")
 
-# `file` and `photo` hold desktop-only mod payloads and are not used on Android.
-SKIP_TOP_LEVEL = {"file", "photo"}
 with zipfile.ZipFile(out_zip, "w") as zf:
     zf.write(licence, "ASSET-LICENCE.txt")
     for root, dirs, files in os.walk(core_dir, followlinks=True):
         dirs.sort()
-        rel_root = os.path.relpath(root, core_dir)
-        if rel_root.split(os.sep)[0] in SKIP_TOP_LEVEL:
-            continue
         for name in sorted(files):
             full_path = os.path.join(root, name)
             # PNG frames are compressed already; storing them packs and unpacks much faster.
