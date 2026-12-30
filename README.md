@@ -152,6 +152,12 @@ Then set `version` in `Cargo.toml` and push a matching tag (`v1.7.0`). The Relea
 
 ---
 
+## Support
+
+If you like VPetRSmobile, you can support it on [Ko-fi](https://ko-fi.com/kouzenakashi). Donations are for the code of this project; the VPet assets are not part of it.
+
+---
+
 ## License & Asset Terms
 
 - **VPetRSmobile source code** is dual-licensed under [MIT](LICENSE-MIT) **or** [Apache-2.0](LICENSE-APACHE), at your option.
