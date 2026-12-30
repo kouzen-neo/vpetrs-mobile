@@ -155,6 +155,7 @@ Then set `version` in `Cargo.toml` and push a matching tag (`v1.7.0`). The Relea
 ## Support
 
 <a href="https://ko-fi.com/kouzenakashi"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
+<a href="https://github.com/kouzen-neo/kouzen-neo/blob/main/images/qris.png"><img src="https://raw.githubusercontent.com/kouzen-neo/kouzen-neo/main/images/qris-button.png" height="36" alt="Support with QRIS (Indonesia)"></a>
 
 Donations are for the code of this project; the VPet assets are not part of it.
 
